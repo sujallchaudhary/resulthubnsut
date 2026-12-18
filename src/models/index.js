@@ -10,7 +10,6 @@ const sgpaSchema = require('./SGPA').schema;
 const scoreSchema = require('./Score').schema;
 const departmentSchema = require('./Department').schema;
 const cachedStatsSchema = require('./CachedStats').schema;
-const requestLogSchema = require('./RequestLog').schema;
 
 /** @type {Map<string, object>} collegeName → { Student, SGPA, … } */
 const modelCache = new Map();
@@ -29,7 +28,6 @@ function getModels(connection, collegeName) {
     Score: connection.model('Score', scoreSchema),
     Department: connection.model('Department', departmentSchema),
     CachedStats: connection.model('CachedStats', cachedStatsSchema),
-    RequestLog: connection.model('RequestLog', requestLogSchema),
   };
 
   modelCache.set(collegeName, models);

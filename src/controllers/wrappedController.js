@@ -1,8 +1,18 @@
 const OpenAI = require('openai');
+const { normalizeGrade, isResultGrade, recordMarks } = require('../utils/grades');
 
-const GRADE_ORDER = ['O', 'A+', 'A', 'B+', 'B', 'C', 'D', 'F', 'AB'];
 const TOP_PERCENTILE_THRESHOLD = 90;
 const BOTTOM_PERCENTILE_THRESHOLD = 30;
+
+// Nebius retires models periodically (the old Llama-3.3-70B-Instruct-fast id now 404s,
+// which silently nulled every narrative). Keep the model overridable via env.
+const LLM_MODEL = process.env.WRAPPED_LLM_MODEL || 'Qwen/Qwen3-30B-A3B-Instruct-2507';
+const LLM_TIMEOUT_MS = 20_000;
+
+// A semester's results don't change once published, so the full wrapped payload
+// (including the LLM narrative) is cached to avoid paying for a fresh generation per view.
+const WRAPPED_CACHE_VERSION = 'v3';
+const WRAPPED_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /* ── Nebius LLM client (lazy-init to avoid crash when env is missing) ── */
 let _client = null;
@@ -11,6 +21,8 @@ const getClient = () => {
     _client = new OpenAI({
       baseURL: 'https://api.tokenfactory.nebius.com/v1/',
       apiKey: process.env.NEBIUS_API_KEY,
+      timeout: LLM_TIMEOUT_MS,
+      maxRetries: 1,
     });
   }
   return _client;
@@ -28,6 +40,13 @@ Rules:
 7. Write in second person ("you").
 8. Return ONLY the narrative text, no headings or markdown.`;
 
+/** % of peers the student scored at least as well as (ties count in the student's favour). */
+const percentileOf = (value, pool) => {
+  if (value == null || pool.length === 0) return null;
+  const atOrBelow = pool.filter((v) => v <= value).length;
+  return Math.round((atOrBelow / pool.length) * 100);
+};
+
 /**
  * Build the user message that feeds academic data to the LLM.
  */
@@ -35,24 +54,24 @@ const buildUserMessage = (data) => {
   const subjectLines = data.subject_rankings
     .map(
       (s) =>
-        `  - ${s.subject_code}: grade ${s.grade}, marks ${s.marks}, percentile ${s.percentile ?? 'N/A'}`,
+        `  - ${s.subject_code}: grade ${s.grade}, grade points ${s.marks ?? 'N/A'}, percentile ${s.percentile ?? 'N/A'} (among ${s.total_students} batchmates)`,
     )
     .join('\n');
 
   const sgpaTrendLine =
     data.sgpa_trend && data.sgpa_change !== null
-      ? `SGPA trend: ${data.sgpa_trend} (${data.sgpa_change > 0 ? '+' : ''}${data.sgpa_change})`
+      ? `SGPA trend vs previous semester: ${data.sgpa_trend} (${data.sgpa_change > 0 ? '+' : ''}${data.sgpa_change})`
       : 'SGPA trend: N/A';
 
   return `Student: ${data.name} (${data.rollNo})
-Branch: ${data.branch_code} | Year: ${data.year_of_study} | Semester: ${data.semester}
+Branch: ${data.branch_code} | Batch: ${data.year_of_study} | Semester: ${data.semester}
 SGPA: ${data.sgpa ?? 'N/A'}
 ${sgpaTrendLine}
-Batch percentile: ${data.batch_percentile ?? 'N/A'}%
+Batch percentile (SGPA): ${data.batch_percentile ?? 'N/A'}%
 Academic personality: ${data.personality_emoji} ${data.academic_personality}
 
-Best grade: ${data.best_grade.subject_code} — ${data.best_grade.grade} (${data.best_grade.marks} marks)
-Toughest subject: ${data.toughest_subject.subject_code} — ${data.toughest_subject.grade} (${data.toughest_subject.marks} marks)
+Best subject: ${data.best_grade.subject_code} — ${data.best_grade.grade} (${data.best_grade.marks} grade points)
+Toughest subject: ${data.toughest_subject.subject_code} — ${data.toughest_subject.grade} (${data.toughest_subject.marks} grade points)
 
 Subject-wise breakdown:
 ${subjectLines}
@@ -65,49 +84,38 @@ Generate a personalized Wrapped narrative for this semester.`;
  * Returns null on failure so the API still responds with data.
  */
 const generateWrappedNarrative = async (wrappedData) => {
+  if (!process.env.NEBIUS_API_KEY) {
+    console.warn('[wrapped] NEBIUS_API_KEY not set — skipping narrative');
+    return null;
+  }
   try {
     const response = await getClient().chat.completions.create({
-      model: 'meta-llama/Llama-3.3-70B-Instruct-fast',
-      max_tokens: 512,
+      model: LLM_MODEL,
+      max_tokens: 400,
       temperature: 0.8,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: buildUserMessage(wrappedData),
-            },
-          ],
-        },
+        { role: 'user', content: buildUserMessage(wrappedData) },
       ],
     });
 
     return response.choices?.[0]?.message?.content?.trim() || null;
   } catch (error) {
-    console.error('LLM narrative generation failed:', error.message);
+    console.error(`[wrapped] LLM narrative generation failed (model=${LLM_MODEL}):`, error.message);
     return null;
   }
-};
-
-const gradeRank = (grade) => {
-  const idx = GRADE_ORDER.indexOf(grade);
-  return idx === -1 ? GRADE_ORDER.length : idx;
 };
 
 /**
  * Determine an academic personality label based on SGPA history and grade spread.
  */
-const determinePersonality = (allSgpa, currentSemester, currentSgpa, subjectRankings) => {
+const determinePersonality = (sgpaHistory, currentSemester, currentSgpa, subjectRankings) => {
   if (currentSgpa == null) return { type: 'The Mystery', emoji: '🔮' };
 
   if (currentSgpa >= 9.5) return { type: 'The Topper', emoji: '👑' };
   if (currentSgpa >= 9.0) return { type: 'The Perfectionist', emoji: '🎯' };
 
-  const sgpas = allSgpa
-    .filter((s) => Number(s.semester) <= currentSemester)
-    .map((s) => s.sgpa);
+  const sgpas = sgpaHistory.filter((s) => s.semester <= currentSemester).map((s) => s.sgpa);
 
   if (sgpas.length >= 2) {
     const isRising = sgpas.every((val, i) => i === 0 || val > sgpas[i - 1]);
@@ -134,167 +142,199 @@ const determinePersonality = (allSgpa, currentSemester, currentSgpa, subjectRank
 };
 
 /**
- * GET /api/wrapped/:rollNo/:semester
- * Returns a "Spotify Wrapped"-style academic summary for a student's semester.
+ * Compute the wrapped payload (everything except the narrative).
+ * Returns { error: {status, message} } when the request can't be served.
  */
-const getWrapped = async (req, res, next) => {
-  try {
-    const { Student, SGPA, Score } = req.models;
-    const { rollNo } = req.params;
-    const semesterNum = parseInt(req.params.semester, 10);
+const computeWrapped = async ({ Student, SGPA, Score }, rollNo, semesterNum) => {
+  const student = await Student.findOne({ rollNo }, '-__v -createdAt -updatedAt').lean();
+  if (!student) {
+    return { error: { status: 404, message: `Student with roll number '${rollNo}' not found` } };
+  }
 
-    const student = await Student.findOne({ rollNo }, '-__v -createdAt -updatedAt').lean();
-    if (!student) {
-      return res.status(404).json({
-        success: false,
-        data: null,
-        message: `Student with roll number '${rollNo}' not found`,
-      });
+  // `semester` is stored as a string in the DB even though the schema says Number,
+  // so query the raw collection with both representations.
+  const semesterQuery = { $in: [semesterNum, String(semesterNum)] };
+
+  const [rawScores, rawSgpa] = await Promise.all([
+    Score.collection
+      .find({ roll_no: rollNo, semester: semesterQuery }, { projection: { subject_code: 1, grade: 1, marks: 1 } })
+      .toArray(),
+    SGPA.collection.find({ roll_no: rollNo }, { projection: { semester: 1, sgpa: 1 } }).toArray(),
+  ]);
+
+  const sgpaHistory = rawSgpa
+    .map((s) => ({ semester: Number(s.semester), sgpa: Number(s.sgpa) }))
+    .filter((s) => Number.isFinite(s.semester) && Number.isFinite(s.sgpa))
+    .sort((a, b) => a.semester - b.semester);
+
+  // Ignore RL / blank placeholder rows — they aren't results yet.
+  const resultScores = rawScores.filter((s) => isResultGrade(s.grade));
+
+  if (rawScores.length > 0 && resultScores.length === 0) {
+    return { error: { status: 404, message: `Results for semester ${semesterNum} haven't been declared yet` } };
+  }
+
+  if (resultScores.length === 0) {
+    const available = sgpaHistory.map((s) => s.semester);
+    return {
+      error: {
+        status: 404,
+        message: available.length
+          ? `No records found for semester ${semesterNum}. Available semesters: ${available.join(', ')}`
+          : `No records found for semester ${semesterNum}`,
+      },
+    };
+  }
+
+  const scores = resultScores.map((s) => ({
+    subject_code: s.subject_code,
+    grade: normalizeGrade(s.grade),
+    marks: recordMarks(s.grade, s.marks),
+  }));
+
+  const currentSgpa = sgpaHistory.find((s) => s.semester === semesterNum)?.sgpa ?? null;
+
+  /* ── SGPA trend ──────────────────────────────────────────────── */
+  let sgpaChange = null;
+  let sgpaTrend = null;
+  if (currentSgpa !== null) {
+    const prev = sgpaHistory.find((s) => s.semester === semesterNum - 1);
+    if (prev) {
+      sgpaChange = parseFloat((currentSgpa - prev.sgpa).toFixed(2));
+      sgpaTrend = sgpaChange > 0 ? 'UP' : sgpaChange < 0 ? 'DOWN' : 'STABLE';
     }
+  }
 
-    const semesterQuery = { $in: [semesterNum, String(semesterNum)] };
+  /* ── Batch peers (same year_of_study) ─────────────────────────── */
+  // Percentiles are computed against the student's own batch only — the same subject
+  // code in the same semester number is also taken by other batches (different year,
+  // often different faculty/paper), so mixing them skews the comparison.
+  const batchRollNos = new Set(
+    (await Student.find({ year_of_study: student.year_of_study }, 'rollNo').lean()).map((s) => s.rollNo),
+  );
 
-    const [scores, allSgpa] = await Promise.all([
-      Score.collection
-        .find({ roll_no: rollNo, semester: semesterQuery }, { projection: { __v: 0, createdAt: 0, updatedAt: 0 } })
-        .toArray(),
-      SGPA.collection
-        .find({ roll_no: rollNo }, { projection: { __v: 0, createdAt: 0, updatedAt: 0 } })
-        .sort({ semester: 1 })
-        .toArray(),
-    ]);
-
-    if (scores.length === 0) {
-      return res.status(404).json({
-        success: false,
-        data: null,
-        message: `No records found for semester ${semesterNum}`,
-      });
-    }
-
-    const semesterSgpa = allSgpa.find((s) => Number(s.semester) === semesterNum);
-    const currentSgpa = semesterSgpa ? semesterSgpa.sgpa : null;
-
-    /* ── Best & toughest grade ────────────────────────────────────── */
-    const bestScore = scores.reduce(
-      (best, s) => (gradeRank(s.grade) < gradeRank(best.grade) ? s : best),
-      scores[0],
-    );
-    const toughestScore = scores.reduce(
-      (worst, s) => (gradeRank(s.grade) > gradeRank(worst.grade) ? s : worst),
-      scores[0],
-    );
-
-    /* ── SGPA trend ──────────────────────────────────────────────── */
-    let sgpaChange = null;
-    let sgpaTrend = null;
-    if (semesterNum > 1 && currentSgpa !== null) {
-      const prevSgpa = allSgpa.find((s) => Number(s.semester) === semesterNum - 1);
-      if (prevSgpa) {
-        sgpaChange = parseFloat((currentSgpa - prevSgpa.sgpa).toFixed(2));
-        if (sgpaChange > 0) sgpaTrend = 'UP';
-        else if (sgpaChange < 0) sgpaTrend = 'DOWN';
-        else sgpaTrend = 'STABLE';
-      }
-    }
-
-    /* ── Batch percentile for this semester ───────────────────────── */
-    let batchPercentile = null;
-    if (currentSgpa !== null) {
-      const batchRollNos = (
-        await Student.find({ year_of_study: student.year_of_study }, 'rollNo').lean()
-      ).map((s) => s.rollNo);
-
-      const batchSgpas = await SGPA.collection
-        .find(
-          { roll_no: { $in: batchRollNos }, semester: semesterQuery },
-          { projection: { sgpa: 1 } },
-        )
-        .toArray();
-
-      if (batchSgpas.length > 0) {
-        const below = batchSgpas.filter((s) => s.sgpa < currentSgpa).length;
-        batchPercentile = Math.round((below / batchSgpas.length) * 100);
-      }
-    }
-
-    /* ── Per-subject percentile rankings ─────────────────────────── */
-    const subjectCodes = scores.map((s) => s.subject_code);
-    const allSubjectScores = await Score.collection
+  const subjectCodes = scores.map((s) => s.subject_code);
+  const [batchSgpaDocs, subjectScoreDocs] = await Promise.all([
+    currentSgpa === null
+      ? []
+      : SGPA.collection.find({ semester: semesterQuery }, { projection: { roll_no: 1, sgpa: 1 } }).toArray(),
+    Score.collection
       .find(
         { subject_code: { $in: subjectCodes }, semester: semesterQuery },
-        { projection: { subject_code: 1, marks: 1 } },
+        { projection: { roll_no: 1, subject_code: 1, grade: 1, marks: 1 } },
       )
-      .toArray();
+      .toArray(),
+  ]);
 
-    const subjectScoresMap = {};
-    for (const s of allSubjectScores) {
-      if (!subjectScoresMap[s.subject_code]) subjectScoresMap[s.subject_code] = [];
-      subjectScoresMap[s.subject_code].push(s);
-    }
+  const batchSgpas = batchSgpaDocs
+    .filter((s) => batchRollNos.has(s.roll_no))
+    .map((s) => Number(s.sgpa))
+    .filter(Number.isFinite);
+  const batchPercentile = percentileOf(currentSgpa, batchSgpas);
 
-    const subjectRankings = [];
-    const topSubjects = [];
-    const bottomSubjects = [];
+  const poolBySubject = {};
+  for (const s of subjectScoreDocs) {
+    if (!batchRollNos.has(s.roll_no)) continue;
+    const m = recordMarks(s.grade, s.marks);
+    if (m === null) continue;
+    (poolBySubject[s.subject_code] ||= []).push(m);
+  }
 
-    for (const score of scores) {
-      const pool = subjectScoresMap[score.subject_code] || [];
-      const totalInSubject = pool.length;
-      const below = pool.filter((s) => Number(s.marks) < Number(score.marks)).length;
-      const percentile = totalInSubject > 0 ? Math.round((below / totalInSubject) * 100) : null;
+  /* ── Per-subject percentile rankings ─────────────────────────── */
+  const subjectRankings = scores.map((score) => {
+    const pool = poolBySubject[score.subject_code] || [];
+    return {
+      subject_code: score.subject_code,
+      grade: score.grade,
+      marks: score.marks,
+      percentile: percentileOf(score.marks, pool),
+      total_students: pool.length,
+    };
+  });
 
-      const ranking = {
-        subject_code: score.subject_code,
-        grade: score.grade,
-        marks: score.marks,
-        percentile,
-        total_students: totalInSubject,
-      };
-      subjectRankings.push(ranking);
+  const topSubjects = subjectRankings.filter((r) => r.percentile !== null && r.percentile >= TOP_PERCENTILE_THRESHOLD);
+  const bottomSubjects = subjectRankings.filter((r) => r.percentile !== null && r.percentile <= BOTTOM_PERCENTILE_THRESHOLD);
 
-      if (percentile !== null && percentile >= TOP_PERCENTILE_THRESHOLD) topSubjects.push(ranking);
-      if (percentile !== null && percentile <= BOTTOM_PERCENTILE_THRESHOLD) bottomSubjects.push(ranking);
-    }
+  /* ── Best & toughest subject ──────────────────────────────────── */
+  // Ranked by grade points (comparable across colleges, unlike letter grades — e.g.
+  // IGDTUW's top grade is A+, DTU has P), tie-broken by percentile within the batch so
+  // a student with all O's still gets a meaningful "toughest" subject.
+  const byStrength = [...subjectRankings].sort(
+    (a, b) => (b.marks ?? -1) - (a.marks ?? -1) || (b.percentile ?? -1) - (a.percentile ?? -1),
+  );
+  const pick = (r) => ({ subject_code: r.subject_code, grade: r.grade, marks: r.marks, percentile: r.percentile });
+  const bestScore = byStrength[0];
+  const toughestScore = byStrength[byStrength.length - 1];
 
-    /* ── Academic personality ─────────────────────────────────────── */
-    const personality = determinePersonality(allSgpa, semesterNum, currentSgpa, subjectRankings);
+  const personality = determinePersonality(sgpaHistory, semesterNum, currentSgpa, subjectRankings);
 
-    /* ── Build response data ──────────────────────────────────────── */
-    const wrappedData = {
+  return {
+    data: {
       rollNo: student.rollNo,
       name: student.name,
       branch_code: student.branch_code,
       year_of_study: student.year_of_study,
       semester: semesterNum,
       subjects_count: scores.length,
-      best_grade: {
-        subject_code: bestScore.subject_code,
-        grade: bestScore.grade,
-        marks: bestScore.marks,
-      },
-      toughest_subject: {
-        subject_code: toughestScore.subject_code,
-        grade: toughestScore.grade,
-        marks: toughestScore.marks,
-      },
+      best_grade: pick(bestScore),
+      toughest_subject: pick(toughestScore),
       sgpa: currentSgpa,
       sgpa_change: sgpaChange,
       sgpa_trend: sgpaTrend,
       batch_percentile: batchPercentile,
+      batch_size: batchSgpas.length,
       academic_personality: personality.type,
       personality_emoji: personality.emoji,
       top_subjects: topSubjects,
       bottom_subjects: bottomSubjects,
       subject_rankings: subjectRankings,
-    };
+    },
+  };
+};
 
-    /* ── LLM-generated narrative ──────────────────────────────────── */
-    const narrative = await generateWrappedNarrative(wrappedData);
-    wrappedData.ai_narrative = narrative;
+/** De-duplicate concurrent generations for the same student/semester (one LLM call, not N). */
+const inFlight = new Map();
+
+/**
+ * GET /api/:college/wrapped/:rollNo/:semester
+ * Returns a "Spotify Wrapped"-style academic summary for a student's semester.
+ */
+const getWrapped = async (req, res, next) => {
+  try {
+    const { CachedStats } = req.models;
+    const { rollNo } = req.params;
+    const semesterNum = parseInt(req.params.semester, 10);
+    const cacheKey = `wrapped:${WRAPPED_CACHE_VERSION}:${rollNo}:${semesterNum}`;
+
+    const cached = await CachedStats.findOne({ key: cacheKey }).lean();
+    if (cached && Date.now() - new Date(cached.updatedAt).getTime() < WRAPPED_CACHE_TTL_MS) {
+      return res.json({ success: true, data: cached.data, message: 'Semester wrapped generated successfully' });
+    }
+
+    const flightKey = `${req.college}:${cacheKey}`;
+    let job = inFlight.get(flightKey);
+    if (!job) {
+      job = (async () => {
+        const result = await computeWrapped(req.models, rollNo, semesterNum);
+        if (result.error) return result;
+        result.data.ai_narrative = await generateWrappedNarrative(result.data);
+        // Only cache complete payloads so a transient LLM failure is retried next time.
+        if (result.data.ai_narrative) {
+          await CachedStats.findOneAndUpdate({ key: cacheKey }, { data: result.data }, { upsert: true });
+        }
+        return result;
+      })().finally(() => inFlight.delete(flightKey));
+      inFlight.set(flightKey, job);
+    }
+
+    const result = await job;
+    if (result.error) {
+      return res.status(result.error.status).json({ success: false, data: null, message: result.error.message });
+    }
 
     return res.json({
       success: true,
-      data: wrappedData,
+      data: result.data,
       message: 'Semester wrapped generated successfully',
     });
   } catch (err) {

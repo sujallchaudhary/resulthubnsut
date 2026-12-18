@@ -1,6 +1,8 @@
+const { normalizeGrade } = require('../utils/grades');
+
 const PAGE_LIMIT = 20;
 
-const GRADE_ORDER = ['O', 'A+', 'A', 'B+', 'B', 'C', 'D', 'F', 'AB'];
+const GRADE_ORDER = ['O', 'A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'P', 'F', 'FD', 'AB'];
 
 /**
  * GET /api/:college/students
@@ -94,10 +96,12 @@ const getStudentByRollNo = async (req, res, next) => {
       });
     }
 
-    const [sgpaRecords, scoreRecords] = await Promise.all([
+    const [sgpaRecords, rawScoreRecords] = await Promise.all([
       SGPA.find({ roll_no: rollNo }, '-__v -createdAt -updatedAt').sort({ semester: 1 }).lean(),
       Score.find({ roll_no: rollNo }, '-__v -createdAt -updatedAt').sort({ semester: 1 }).lean(),
     ]);
+    // Normalize grades ("0" → "O", "c" → "C") so the client never sees an O as a zero/fail.
+    const scoreRecords = rawScoreRecords.map((s) => ({ ...s, grade: normalizeGrade(s.grade) }));
 
     const semesterMap = {};
     for (const sg of sgpaRecords) {

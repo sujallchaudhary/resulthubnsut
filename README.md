@@ -59,6 +59,8 @@ npm run dev
 | `MONGODB_URI`     | *(required)* | MongoDB connection string                        |
 | `PORT`            | `3000`       | HTTP port the server listens on                  |
 | `NEBIUS_API_KEY`  | *(optional)* | Nebius API key for AI narrative in `/api/wrapped`|
+| `WRAPPED_LLM_MODEL` | `Qwen/Qwen3-30B-A3B-Instruct-2507` | Nebius model for the wrapped narrative |
+| `ADMIN_TOKEN`     | *(none)*     | Required (as `x-admin-token` header) for `POST /api/:college/stats/reset`; reset is disabled if unset |
 
 ---
 
@@ -578,6 +580,8 @@ curl "http://localhost:3000/api/subjects/difficulty"
 ### GET /api/wrapped/:rollNo/:semester
 
 Returns a **Spotify Wrapped**-style academic summary for a student's semester. Includes best/toughest subject, SGPA trend, batch percentile, per-subject percentiles, an academic personality label, and an AI-generated narrative (powered by Nebius LLM — requires `NEBIUS_API_KEY`).
+
+Percentiles are computed against the student's own batch (`year_of_study`), ties counted in the student's favour. Responses with a narrative are cached for 7 days.
 
 **Path Parameters:**
 

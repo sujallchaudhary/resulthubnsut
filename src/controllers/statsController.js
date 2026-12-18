@@ -1,4 +1,9 @@
-const STATS_KEY = 'yearWiseStats';
+const { normalizeGradeExpr, NON_RESULT_GRADES } = require('../utils/grades');
+
+// v2: grades normalized in the aggregation ("0" → "O", "c" → "C"). Bumping the key
+// drops the old snapshot, which was built before the "0"→"O" data fix and never expired.
+const STATS_KEY = 'yearWiseStatsV2';
+const STATS_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Compute all year-wise statistics from scratch.
@@ -117,9 +122,11 @@ const computeStats = async (models) => {
           },
         },
         { $unwind: '$student' },
+        { $addFields: { _grade: normalizeGradeExpr('$grade') } },
+        { $match: { _grade: { $nin: NON_RESULT_GRADES } } },
         {
           $group: {
-            _id: { year: '$student.year_of_study', grade: '$grade' },
+            _id: { year: '$student.year_of_study', grade: '$_grade' },
             count: { $sum: 1 },
           },
         },
@@ -183,12 +190,36 @@ const computeStats = async (models) => {
  * GET /api/stats
  * Returns year-wise statistics. Served from cache if available.
  */
+/**
+ * Recompute + cache stats, sharing one in-flight run per college — a cold computation
+ * takes ~15s, so concurrent requests must not each start their own.
+ */
+const inFlight = new Map();
+const recomputeStats = (college, models) => {
+  if (!inFlight.has(college)) {
+    const job = computeStats(models)
+      .then(async (data) => {
+        const doc = await models.CachedStats.findOneAndUpdate({ key: STATS_KEY }, { data }, { upsert: true, new: true });
+        return { data, cachedAt: doc.updatedAt };
+      })
+      .finally(() => inFlight.delete(college));
+    inFlight.set(college, job);
+  }
+  return inFlight.get(college);
+};
+
 const getStats = async (req, res, next) => {
   try {
     const { CachedStats } = req.models;
     const cached = await CachedStats.findOne({ key: STATS_KEY }).lean();
 
     if (cached) {
+      // Stale-while-revalidate: answer instantly, recompute in the background.
+      if (Date.now() - new Date(cached.updatedAt).getTime() > STATS_TTL_MS) {
+        recomputeStats(req.college, req.models).catch((err) =>
+          console.error(`[stats] background refresh failed for ${req.college}:`, err.message),
+        );
+      }
       return res.json({
         success: true,
         data: cached.data,
@@ -197,17 +228,11 @@ const getStats = async (req, res, next) => {
       });
     }
 
-    const yearWiseData = await computeStats(req.models);
-
-    await req.models.CachedStats.findOneAndUpdate(
-      { key: STATS_KEY },
-      { data: yearWiseData },
-      { upsert: true },
-    );
+    const { data } = await recomputeStats(req.college, req.models);
 
     return res.json({
       success: true,
-      data: yearWiseData,
+      data,
       message: 'Statistics retrieved successfully',
     });
   } catch (err) {
@@ -221,19 +246,18 @@ const getStats = async (req, res, next) => {
  */
 const resetStats = async (req, res, next) => {
   try {
-    const { CachedStats } = req.models;
-    const yearWiseData = await computeStats(req.models);
+    // This recomputes every aggregate over the full DB — never leave it publicly callable.
+    const adminToken = process.env.ADMIN_TOKEN;
+    if (!adminToken || req.get('x-admin-token') !== adminToken) {
+      return res.status(403).json({ success: false, data: null, message: 'Forbidden' });
+    }
 
-    const doc = await CachedStats.findOneAndUpdate(
-      { key: STATS_KEY },
-      { data: yearWiseData },
-      { upsert: true, new: true },
-    );
+    const { data, cachedAt } = await recomputeStats(req.college, req.models);
 
     return res.json({
       success: true,
-      data: yearWiseData,
-      cachedAt: doc.updatedAt,
+      data,
+      cachedAt,
       message: 'Statistics recalculated and cached successfully',
     });
   } catch (err) {
@@ -358,11 +382,14 @@ const getBattle = async (req, res, next) => {
       b: buildSide(b),
     };
 
-    await CachedStats.findOneAndUpdate(
-      { key: cacheKey },
-      { data: battleData },
-      { upsert: true },
-    );
+    // Only cache real matchups — otherwise arbitrary a/b strings each leave a permanent cache doc.
+    if (battleData.a.totalStudents > 0 && battleData.b.totalStudents > 0) {
+      await CachedStats.findOneAndUpdate(
+        { key: cacheKey },
+        { data: battleData },
+        { upsert: true },
+      );
+    }
 
     return res.json({
       success: true,

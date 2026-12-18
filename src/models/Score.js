@@ -13,5 +13,7 @@ const scoreSchema = new mongoose.Schema(
 );
 
 scoreSchema.index({ roll_no: 1, subject_code: 1, semester: 1 }, { unique: true });
+// Subject analytics / wrapped percentiles look up all scores of a subject code.
+scoreSchema.index({ subject_code: 1, semester: 1 });
 
 module.exports = mongoose.model('Score', scoreSchema);

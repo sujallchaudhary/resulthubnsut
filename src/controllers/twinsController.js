@@ -1,9 +1,13 @@
+const { normalizeGrade, isFailGrade, isResultGrade, recordMarks } = require('../utils/grades');
+
 /* ── constants ── */
 
+// Fallback only — used when a record has no numeric marks. Letter scales differ per
+// college (e.g. IGDTUW tops out at A+), so marks are preferred whenever present.
 const GRADE_TO_NUMERIC = {
-  O: 10, 'A+': 9, A: 8, 'B+': 7, B: 6, C: 5, D: 4, F: 0, AB: 0,
+  O: 10, 'A+': 9, A: 8, 'B+': 7, B: 6, 'C+': 5.5, C: 5, D: 4, P: 4, F: 0, FD: 0, AB: 0,
 };
-const GRADE_LIST = ['O', 'A+', 'A', 'B+', 'B', 'C', 'D', 'F', 'AB'];
+const GRADE_LIST = ['O', 'A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'P', 'F', 'FD', 'AB'];
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 20;
@@ -25,14 +29,15 @@ const WEIGHTS = {
 /* ── helpers ── */
 
 function gradeNumeric(grade) {
-  return GRADE_TO_NUMERIC[grade] ?? 0;
+  return GRADE_TO_NUMERIC[normalizeGrade(grade)] ?? 0;
 }
 
 function buildGradeDistribution(scores) {
   const dist = {};
   if (!scores || scores.length === 0) return dist;
   for (const s of scores) {
-    dist[s.grade] = (dist[s.grade] || 0) + 1;
+    const g = normalizeGrade(s.grade);
+    dist[g] = (dist[g] || 0) + 1;
   }
   const total = scores.length;
   for (const g of Object.keys(dist)) dist[g] /= total;
@@ -78,8 +83,10 @@ function computeSubjectSimilarity(targetScores, candScores) {
   if (common.length === 0) return { score: 0, count: 0, overlapRatio: 0 };
   const totalDiff = common.reduce((sum, code) => {
     const tgt = targetScores[code], cnd = candScores[code];
-    if (tgt.marks > 0 && cnd.marks > 0) return sum + Math.abs(tgt.marks - cnd.marks) / 50;
-    return sum + Math.abs(gradeNumeric(tgt.grade) - gradeNumeric(cnd.grade)) / 6;
+    const tm = recordMarks(tgt.grade, tgt.marks), cm = recordMarks(cnd.grade, cnd.marks);
+    // Both sides on the same 0–10 scale, so a full-scale gap = 1.0 penalty.
+    if (tm !== null && cm !== null) return sum + Math.min(1, Math.abs(tm - cm) / 10);
+    return sum + Math.min(1, Math.abs(gradeNumeric(tgt.grade) - gradeNumeric(cnd.grade)) / 10);
   }, 0);
   return {
     score: Math.max(0, 1 - totalDiff / common.length) * 100,
@@ -100,11 +107,9 @@ function selectWeights(hasSubjects, hasSgpa) {
 }
 
 function identifyStrongWeak(scores, n = 3) {
-  const valid = scores.filter((s) => s.grade !== 'F' && s.grade !== 'AB');
-  const sorted = [...valid].sort((a, b) => {
-    if (a.marks > 0 && b.marks > 0) return b.marks - a.marks;
-    return gradeNumeric(b.grade) - gradeNumeric(a.grade);
-  });
+  const points = (s) => recordMarks(s.grade, s.marks) ?? gradeNumeric(s.grade);
+  const valid = scores.filter((s) => isResultGrade(s.grade) && !isFailGrade(s.grade));
+  const sorted = [...valid].sort((a, b) => points(b) - points(a));
   return {
     strong: sorted.slice(0, n).map((s) => s.subject_code),
     weak: sorted.slice(-n).map((s) => s.subject_code),
@@ -139,10 +144,12 @@ const getAcademicTwins = async (req, res, next) => {
       });
     }
 
-    const [targetSgpaRecords, targetScoreRecords] = await Promise.all([
+    const [targetSgpaRecords, targetScoreRecordsRaw] = await Promise.all([
       SGPA.find({ roll_no: rollNo }, 'roll_no semester sgpa').lean(),
       Score.find({ roll_no: rollNo }, 'roll_no subject_code grade marks semester').lean(),
     ]);
+    // RL / blank-grade rows are placeholders, not results.
+    const targetScoreRecords = targetScoreRecordsRaw.filter((r) => isResultGrade(r.grade));
 
     const targetSgpaMap = {};
     for (const r of targetSgpaRecords) targetSgpaMap[r.semester] = r.sgpa;
@@ -152,6 +159,8 @@ const getAcademicTwins = async (req, res, next) => {
       targetSubjectMap[r.subject_code] = { marks: r.marks, grade: r.grade };
     }
 
+    const targetHasSubjects = targetScoreRecords.length > 0;
+    const targetHasSgpa = targetSgpaRecords.length > 0;
     const targetSW = identifyStrongWeak(targetScoreRecords);
     const targetGradeDist = buildGradeDistribution(targetScoreRecords);
     const targetSemGradeDists = buildSemesterGradeDists(targetScoreRecords);
@@ -230,10 +239,10 @@ const getAcademicTwins = async (req, res, next) => {
      * ═══════════════════════════════════════════════════════════ */
 
     const shortlistRollNos = shortlist.map((c) => c.rollNo);
-    const shortlistScoreRecords = await Score.find(
+    const shortlistScoreRecords = (await Score.find(
       { roll_no: { $in: shortlistRollNos } },
       'roll_no subject_code grade marks semester',
-    ).lean();
+    ).lean()).filter((r) => isResultGrade(r.grade));
 
     // Build per-candidate score maps
     const candScoresRawByRoll = {};
@@ -266,7 +275,10 @@ const getAcademicTwins = async (req, res, next) => {
         gradeDist.score = (gradeDist.score + semAvg) / 2;
       }
 
-      const w = selectWeights(subj.count > 0, sgpa.count > 0);
+      // Weights follow what the *target* has, not what the pair shares — otherwise a
+      // candidate with no common subjects/semesters drops those dimensions entirely and
+      // scores ~100% on CGPA alone (e.g. a 1st-year "twin" of a final-year student).
+      const w = selectWeights(targetHasSubjects, targetHasSgpa);
       const overlapScore = subj.overlapRatio * 100;
 
       let matchPct =
