@@ -10,11 +10,25 @@ const statsRouter = require('./src/routes/stats');
 const filterRouter = require('./src/routes/filter');
 const wrappedRouter = require('./src/routes/wrapped');
 const subjectsRouter = require('./src/routes/subjects');
+const adminRouter = require('./src/routes/admin');
 
 const app = express();
+// Behind the deployment's reverse proxy: use the client IP from X-Forwarded-For (rate limits).
+app.set('trust proxy', Number(process.env.TRUST_PROXY ?? 1));
 
 app.use(helmet());
-app.use(cors());
+// Admin routes get a strict origin allow-list; the public API stays open to any origin.
+const ADMIN_ORIGINS = (process.env.ADMIN_ORIGINS
+  || 'https://www.resulthubnsut.com,https://resulthubnsut.com,http://localhost:3000')
+  .split(',').map((o) => o.trim()).filter(Boolean);
+const adminCors = cors({
+  origin: ADMIN_ORIGINS,
+  methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+  allowedHeaders: ['Authorization', 'Content-Type'],
+  maxAge: 600,
+});
+app.use('/api/admin', adminCors);
+app.use((req, res, next) => (req.path.startsWith('/api/admin') ? next() : cors()(req, res, next)));
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
@@ -26,6 +40,9 @@ app.get('/health', (_req, res) => {
 app.get('/api/colleges', (_req, res) => {
   res.json({ success: true, data: getActiveColleges() });
 });
+
+/* Admin dashboard API (token-protected; docs/ADMIN_API.md) */
+app.use('/api/admin', adminRouter);
 
 /* All data routes are prefixed with /:college */
 app.use('/api/:college/students', collegeContext, studentsRouter);

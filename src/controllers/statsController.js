@@ -401,4 +401,4 @@ const getBattle = async (req, res, next) => {
   }
 };
 
-module.exports = { getStats, getBattle, resetStats };
+module.exports = { getStats, getBattle, resetStats, recomputeStats };

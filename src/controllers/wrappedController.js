@@ -38,7 +38,7 @@ Rules:
 5. Include one motivational or humorous closing line.
 6. Do NOT hallucinate data — only reference what is provided.
 7. Write in second person ("you").
-8. Return ONLY the narrative text, no headings or markdown.`;
+8. Return ONLY the narrative text as plain prose: no markdown, no asterisks or underscores for emphasis, no headings or bullet points.`;
 
 /** % of peers the student scored at least as well as (ties count in the student's favour). */
 const percentileOf = (value, pool) => {
@@ -80,6 +80,20 @@ Generate a personalized Wrapped narrative for this semester.`;
 };
 
 /**
+ * The model sometimes adds markdown emphasis despite the prompt ("*99% percentile*") —
+ * the narrative is plain text, so strip emphasis/heading/bullet markers.
+ */
+const toPlainText = (text) =>
+  text
+    ? text
+        .replace(/(\*\*|__)(.+?)\1/g, '$2')
+        .replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)\*(?!\w)/g, '$1$2')
+        .replace(/(^|[^\w_])_(?!\s)([^_\n]+?)_(?!\w)/g, '$1$2')
+        .replace(/^\s{0,3}(#{1,6}|[-*•])\s+/gm, '')
+        .trim()
+    : text;
+
+/**
  * Call the Nebius LLM and return the generated narrative.
  * Returns null on failure so the API still responds with data.
  */
@@ -99,7 +113,7 @@ const generateWrappedNarrative = async (wrappedData) => {
       ],
     });
 
-    return response.choices?.[0]?.message?.content?.trim() || null;
+    return toPlainText(response.choices?.[0]?.message?.content?.trim()) || null;
   } catch (error) {
     console.error(`[wrapped] LLM narrative generation failed (model=${LLM_MODEL}):`, error.message);
     return null;
@@ -308,7 +322,9 @@ const getWrapped = async (req, res, next) => {
 
     const cached = await CachedStats.findOne({ key: cacheKey }).lean();
     if (cached && Date.now() - new Date(cached.updatedAt).getTime() < WRAPPED_CACHE_TTL_MS) {
-      return res.json({ success: true, data: cached.data, message: 'Semester wrapped generated successfully' });
+      // Narratives cached before markdown stripping was added are cleaned on the way out.
+      const data = { ...cached.data, ai_narrative: toPlainText(cached.data.ai_narrative) ?? null };
+      return res.json({ success: true, data, message: 'Semester wrapped generated successfully' });
     }
 
     const flightKey = `${req.college}:${cacheKey}`;
