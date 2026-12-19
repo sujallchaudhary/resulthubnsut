@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent: run the result pipeline every 30 minutes while you are logged in.
+
+  Install (see pipeline/README.md → "Running it automatically"):
+    cp deploy/com.resulthub.pipeline.watch.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.resulthub.pipeline.watch.plist
+  Run now / check / remove:
+    launchctl kickstart -k gui/$(id -u)/com.resulthub.pipeline.watch
+    launchctl print gui/$(id -u)/com.resulthub.pipeline.watch | head -30
+    launchctl bootout gui/$(id -u)/com.resulthub.pipeline.watch
+
+  If you move the repository, update the three absolute paths below.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.resulthub.pipeline.watch</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/sujal/Documents/codes/resulthubnsut/pipeline/deploy/run_watch.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/sujal/Documents/codes/resulthubnsut/pipeline</string>
+
+  <!-- every 30 minutes; a missed interval (sleep) runs once on wake -->
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>5</integer>
+
+  <!-- run_watch.sh logs to data/logs/watch-YYYY-MM.log; this only catches launch errors -->
+  <key>StandardOutPath</key>
+  <string>/Users/sujal/Documents/codes/resulthubnsut/pipeline/data/logs/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/sujal/Documents/codes/resulthubnsut/pipeline/data/logs/launchd.log</string>
+</dict>
+</plist>
