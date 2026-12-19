@@ -159,9 +159,9 @@ backend reads them — **keep these shapes exactly**:
 - **New** `subjects`: `{subject_code, credits, credits_source, semesters: [str], branches:
   [str], updated_at}` — upserted on promotion; feeds `credits.apply_catalog`.
 
-Pipeline-owned collections live in a **separate local staging MongoDB** (`localdb.py`,
-`resultpipe_<college>`; 127.0.0.1:27918 on the Mac, the Atlas cluster on the VPS — see the 2026-12-20 decision;
-staging there blocked all writes on 2026-12-18): `pipeline_sources`, `pipeline_runs`,
+Pipeline-owned collections live in the **staging databases** `resultpipe_<college>` (`localdb.py`):
+a local mongod on 127.0.0.1:27918 on the Mac, the Atlas cluster on the VPS (2026-12-20 decision below;
+promoted rows are compacted so it fits the free tier): `pipeline_sources`, `pipeline_runs`,
 `pipeline_batches`, `pipeline_staged` (one doc per staged student-semester, keyed by batch_id).
 `Store(college)` uses `self.db` (production) and `self.sdb` (staging).
 
