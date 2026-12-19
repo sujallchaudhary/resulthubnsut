@@ -734,3 +734,55 @@ def test_dtu_autowatch_queues_one_watch(tmp_path):
     w = DtuInboxWatcher(jobs, tmp_path)
     assert w.tick() is not None and w.tick() is None  # second tick: a watch is already queued
     assert jobs.submitted[0].params == {"college": "dtu", "dry_run": False, "auto": True}
+
+
+def test_watch_scheduler_queues_one_watch_for_all_colleges():
+    from types import SimpleNamespace
+
+    from resultpipe.server import WatchScheduler
+
+    class FakeJobs:
+        def __init__(self):
+            self.jobs = {}
+
+        def submit(self, type_, params):
+            j = SimpleNamespace(type=type_, params=params, status="queued")
+            self.jobs[len(self.jobs)] = j
+            return j
+
+    jobs = FakeJobs()
+    s = WatchScheduler(jobs, 30)
+    assert s.interval_s == 1800
+    first = s.tick()
+    assert first.params == {"college": None, "dry_run": False, "auto": True}
+    assert s.tick() is None  # a watch is still queued
+    first.status = "done"
+    assert s.tick() is not None
+
+
+def test_watch_every_min_env(monkeypatch):
+    from resultpipe.server import watch_every_min
+
+    monkeypatch.delenv("PIPELINE_WATCH_EVERY_MIN", raising=False)
+    assert watch_every_min() == 0
+    monkeypatch.setenv("PIPELINE_WATCH_EVERY_MIN", "30")
+    assert watch_every_min() == 30
+    monkeypatch.setenv("PIPELINE_WATCH_EVERY_MIN", "soon")
+    assert watch_every_min() == 0
+
+
+def test_allowed_hosts_from_env(monkeypatch):
+    from resultpipe.server import env_allowed_hosts
+
+    monkeypatch.delenv("PIPELINE_ALLOWED_HOSTS", raising=False)
+    assert env_allowed_hosts() == ["127.0.0.1", "localhost", "::1", "[::1]"]
+    monkeypatch.setenv("PIPELINE_ALLOWED_HOSTS", "pipeline.example.com, ")
+    assert env_allowed_hosts()[-1] == "pipeline.example.com"
+
+
+def test_serve_refuses_public_bind_unless_container(monkeypatch, capsys):
+    from resultpipe import server
+
+    monkeypatch.delenv("PIPELINE_BIND_ANY", raising=False)
+    assert server.serve(host="0.0.0.0", port=0) == 2
+    assert "PIPELINE_BIND_ANY" in capsys.readouterr().out

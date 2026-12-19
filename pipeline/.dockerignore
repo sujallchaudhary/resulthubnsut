@@ -1,0 +1,10 @@
+.venv
+data
+tests
+deploy
+docs
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.DS_Store
+setup.cfg

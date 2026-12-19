@@ -1017,10 +1017,65 @@ class DtuInboxWatcher:
         self._stop.set()
 
 
+class WatchScheduler:
+    """
+    Periodic portal polling inside the server (replaces launchd/cron when the pipeline runs in a
+    container): every PIPELINE_WATCH_EVERY_MIN minutes, queue one `watch` job for all colleges
+    unless a watch is already queued or running. Staging only — never approves. 0/unset = off.
+    """
+
+    def __init__(self, jobs: "JobManager", every_min: float) -> None:
+        self.jobs, self.interval_s = jobs, max(1.0, float(every_min)) * 60
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def _watch_pending(self) -> bool:
+        return any(j.type == "watch" and j.status in ("queued", "running") for j in list(self.jobs.jobs.values()))
+
+    def tick(self) -> Optional["Job"]:
+        if self._watch_pending():
+            return None
+        logger.info("scheduled watch (every %d min)", self.interval_s // 60)
+        return self.jobs.submit("watch", {"college": None, "dry_run": False, "auto": True})
+
+    def _run(self) -> None:
+        # first pass shortly after start, then every interval
+        if self._stop.wait(30):
+            return
+        while True:
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001 — never kill the server over this
+                logger.warning("scheduled watch failed to queue: %s", e)
+            if self._stop.wait(self.interval_s):
+                return
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="resultpipe-watch-scheduler", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def watch_every_min() -> float:
+    try:
+        return max(0.0, float(os.getenv("PIPELINE_WATCH_EVERY_MIN", "0") or 0))
+    except ValueError:
+        return 0.0
+
+
+def env_allowed_hosts() -> list[str]:
+    """Loopback names plus PIPELINE_ALLOWED_HOSTS (comma-separated), for a reverse-proxied domain."""
+    extra = [h.strip() for h in os.getenv("PIPELINE_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    return ["127.0.0.1", "localhost", "::1", "[::1]", *extra]
+
+
 def create_app(*, token: str, store_factory: Optional[Callable[[str], Store]] = None,
                db_factory: Optional[Callable[[str], Any]] = None, jobs_db: Any = None,
                origins: Optional[list[str]] = None,
-               allowed_hosts: Optional[list[str]] = None, autowatch_dtu: bool = False) -> FastAPI:
+               allowed_hosts: Optional[list[str]] = None, autowatch_dtu: bool = False,
+               watch_every_min: float = 0) -> FastAPI:
     """
     The Pipeline API app. `store_factory(college)` defaults to Store(college) (production DB +
     local staging); `db_factory` is passed to runner.run_once/backfill (tests); `jobs_db` is the
@@ -1050,7 +1105,12 @@ def create_app(*, token: str, store_factory: Optional[Callable[[str], Store]] = 
         autowatch = DtuInboxWatcher(jobs, config.DTU_INBOX_DIR) if autowatch_dtu else None
         if autowatch:
             autowatch.start()
+        scheduler = WatchScheduler(jobs, watch_every_min) if watch_every_min > 0 else None
+        if scheduler:
+            scheduler.start()
         yield
+        if scheduler:
+            scheduler.stop()
         if autowatch:
             autowatch.stop()
         jobs.stop()
@@ -1371,7 +1431,7 @@ def create_app(*, token: str, store_factory: Optional[Callable[[str], Store]] = 
 
     # ---- middleware (last added = outermost) ----------------------------------------------
 
-    hosts = allowed_hosts if allowed_hosts is not None else ["127.0.0.1", "localhost", "::1", "[::1]"]
+    hosts = allowed_hosts if allowed_hosts is not None else env_allowed_hosts()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     app.add_middleware(CORSMiddleware, allow_origins=origins if origins is not None else allowed_origins(),
                        allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type"],
@@ -1389,14 +1449,19 @@ def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> int:
     """`python -m resultpipe serve`: run the API with uvicorn on a loopback address."""
     import uvicorn
 
-    if host not in LOOPBACK_HOSTS:
-        print(f"Refusing to bind {host}: the pipeline API only listens on 127.0.0.1 / ::1 / localhost.")
+    in_container = os.getenv("PIPELINE_BIND_ANY", "").lower() in ("1", "true", "yes", "on")
+    if host not in LOOPBACK_HOSTS and not in_container:
+        print(f"Refusing to bind {host}: the pipeline API only listens on 127.0.0.1 / ::1 / localhost. "
+              "(Inside a container, set PIPELINE_BIND_ANY=1 and publish the port on the host's loopback only.)")
         return 2
     token, where = load_or_create_token()
     runner.setup_logging(console=True)
-    app = create_app(token=token, autowatch_dtu=True)
+    every = watch_every_min()
+    app = create_app(token=token, autowatch_dtu=True, watch_every_min=every)
     print(f"ResultHub Pipeline API {__version__} on http://{host}:{port}/api")
     print(f"  allowed origins: {', '.join(allowed_origins())}")
+    print(f"  allowed hosts: {', '.join(env_allowed_hosts())}")
+    print(f"  scheduled watch: {f'every {every:g} min' if every else 'off (PIPELINE_WATCH_EVERY_MIN)'}")
     if where.startswith("env"):
         print("  token: from PIPELINE_ADMIN_TOKEN")
     else:
@@ -1405,5 +1470,5 @@ def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> int:
     return 0
 
 
-__all__ = ["create_app", "serve", "load_or_create_token", "parse_results_page", "dtu_todo", "JobManager",
+__all__ = ["create_app", "serve", "WatchScheduler", "load_or_create_token", "parse_results_page", "dtu_todo", "JobManager",
            "Operations", "safe_upload_name"]

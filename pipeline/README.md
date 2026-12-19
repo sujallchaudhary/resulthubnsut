@@ -259,6 +259,10 @@ Make-up examination sheets list marks for a missed exam, not grades, so they are
 
 ## Running it automatically (every 30 minutes)
 
+**On a server / VPS:** run it with Docker instead. `docker compose up -d` in the repo root starts the
+backend, the Pipeline API (with a built-in 30-minute watch) and its staging MongoDB. See [deploy/DOCKER.md](deploy/DOCKER.md).
+The launchd/cron setup below is for running on your own Mac.
+
 `deploy/run_watch.sh` runs one `watch` pass from the venv and appends its output to
 `data/logs/watch-YYYY-MM.log`. Overlapping runs are safe because the runner holds a lock.
 
