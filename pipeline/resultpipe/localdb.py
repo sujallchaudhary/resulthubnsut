@@ -7,7 +7,9 @@ pushed it over quota on 2026-12-18 and Atlas blocked writes for every app on it.
 
 By default the pipeline runs its own `mongod` (the arm64 binary pymongo_inmemory already
 downloaded into the venv) on 127.0.0.1:27918 with data in pipeline/data/mongo, starting it on
-demand. Set PIPELINE_STAGING_URI to use another server instead.
+demand. Set PIPELINE_STAGING_URI to use another server instead — the Docker deployment points it
+at the Atlas cluster (resultpipe_* databases). That is safe for the quota only because promoted
+batches' rows are compacted to key stubs (Store.compact_promoted): staging is ~20 MB, not ~85 MB.
 """
 
 from __future__ import annotations
@@ -38,6 +40,14 @@ _client: MongoClient | None = None
 
 def staging_uri() -> str:
     return os.getenv("PIPELINE_STAGING_URI", DEFAULT_URI)
+
+
+def safe_staging_uri() -> str:
+    """staging_uri() without credentials or query string — safe to show (e.g. /api/health)."""
+    import re
+
+    uri = re.sub(r"//[^@/]*@", "//", staging_uri())
+    return uri.split("?", 1)[0]
 
 
 def _find_mongod() -> str:

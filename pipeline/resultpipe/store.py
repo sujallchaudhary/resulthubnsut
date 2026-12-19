@@ -676,6 +676,29 @@ class Store:
     def staged_rows(self, batch_id: str) -> list[dict]:
         return list(self.sdb.pipeline_staged.find({"batch_id": batch_id}, {"_id": 0}))
 
+    def compact_promoted(self, batch_id: Optional[str] = None) -> dict:
+        """
+        Shrink the staged rows of promoted batches to key stubs {batch_id, roll_no, semester}.
+
+        Once a batch is promoted its grades/SGPAs/credits live in production (and the subjects
+        catalog), so the full rows are dead weight — and staging may share the 512 MB Atlas free
+        tier with production. The stubs keep approval_check's "newer promoted batch covers these
+        student-semesters" guard working; nothing else reads promoted rows. Idempotent.
+        """
+        q: dict[str, Any] = {"college": self.college, "status": "promoted", "rows_compacted_at": None}
+        if batch_id:
+            q["_id"] = batch_id
+        batches = [b["_id"] for b in self.sdb.pipeline_batches.find(q, {"_id": 1})]
+        rows = 0
+        for bid in batches:
+            res = self.sdb.pipeline_staged.update_many(
+                {"batch_id": bid, "compacted": {"$ne": True}},
+                [{"$replaceWith": {"_id": "$_id", "batch_id": "$batch_id", "roll_no": "$roll_no",
+                                   "semester": "$semester", "compacted": True}}])
+            rows += res.modified_count
+            self.sdb.pipeline_batches.update_one({"_id": bid}, {"$set": {"rows_compacted_at": utcnow()}})
+        return {"batches": len(batches), "rows": rows}
+
     def _set_status(self, batch_id: str, status: str, **fields: Any) -> None:
         now = utcnow()
         self.sdb.pipeline_batches.update_one({"_id": batch_id}, {
@@ -813,6 +836,10 @@ class Store:
         summary["promoted_at"] = utcnow()
         self._set_status(batch_id, "promoted", promotion=bson_safe(summary, max_list=50), promoted_at=summary["promoted_at"])
         logger.info("promoted %s: %s", batch_id, {k: v for k, v in summary.items() if k != "derive"})
+        try:
+            self.compact_promoted(batch_id)
+        except Exception as e:  # noqa: BLE001 — space-saving only; promotion already succeeded
+            logger.warning("could not compact staged rows of %s: %s", batch_id, e)
         return summary
 
     def _promote_rows(self, rows: list[dict], kind: str, *, raise_only_keys: Optional[set] = None) -> dict:
