@@ -1,0 +1,50 @@
+# ResultHub on one host: API backend + result pipeline + the pipeline's private staging MongoDB.
+#
+#   docker compose up -d --build
+#
+# Production data stays in Atlas (MONGODB_URI_* in .env). Staged results live only in the
+# staging-mongo container (never in Atlas). See pipeline/deploy/DOCKER.md.
+services:
+  backend:
+    build: .
+    container_name: resulthub-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3000"
+    ports:
+      - "5584:3000"
+
+  pipeline:
+    build: ./pipeline
+    container_name: resulthub-pipeline
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PIPELINE_STAGING_URI: mongodb://staging-mongo:27017
+      PIPELINE_WATCH_EVERY_MIN: "${PIPELINE_WATCH_EVERY_MIN:-30}"  # poll NSUT + IGDTUW portals (and the DTU inbox); 0 = off
+    volumes:
+      - pipeline-data:/app/pipeline/data
+    ports:
+      # loopback only: reach it from your laptop with an SSH tunnel (see DOCKER.md)
+      - "127.0.0.1:${PIPELINE_PORT:-8787}:8787"
+    depends_on:
+      staging-mongo:
+        condition: service_healthy
+
+  staging-mongo:
+    image: mongo:7
+    container_name: resulthub-staging-mongo
+    restart: unless-stopped
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    volumes:
+      - staging-mongo:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pipeline-data:
+  staging-mongo:
