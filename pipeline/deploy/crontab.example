@@ -1,0 +1,7 @@
+# Result pipeline — alternative to the launchd agent (use one or the other, not both).
+# Install:  crontab -e   and paste the line below (adjust the path if the repo moves).
+# macOS: cron needs Full Disk Access to read ~/Documents (System Settings → Privacy & Security
+# → Full Disk Access → add /usr/sbin/cron). launchd is the recommended option on macOS.
+#
+# min    hour dom mon dow  command
+*/30     *    *   *   *    /bin/bash /Users/sujal/Documents/codes/resulthubnsut/pipeline/deploy/run_watch.sh

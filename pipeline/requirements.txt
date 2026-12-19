@@ -1,0 +1,18 @@
+pymongo>=4.10
+pdfplumber>=0.11
+requests>=2.32
+gdown>=5.2
+playwright>=1.50
+python-dotenv>=1.0
+# local admin API for the dashboard (`python -m resultpipe serve`, resultpipe/server.py)
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.18
+# dev / test
+pytest>=8
+pymongo_inmemory>=0.5
+httpx2>=2.0  # fastapi TestClient (tests/test_server.py)
+# optional: OCR of scanned NSUT gazettes runs on Modal (see resultpipe/ocr.py)
+modal>=1.0
+# split/merge PDF page chunks for (Modal) OCR — resultpipe/ocr.py
+pypdf>=5.0

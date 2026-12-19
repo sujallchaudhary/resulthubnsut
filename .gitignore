@@ -1,3 +1,8 @@
 node_modules/
 .env
 *.log
+pipeline/.venv/
+pipeline/data/
+pipeline/**/__pycache__/
+pipeline/.pytest_cache/
+.DS_Store
