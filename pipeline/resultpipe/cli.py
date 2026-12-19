@@ -15,6 +15,7 @@ Command line: `python -m resultpipe <command>` (run from pipeline/ with the venv
     backfill nsut --archive                              NSUT archive notices
     sources  [--college X] [--status S]                  what the pipeline has seen
     runs     [--college X]                               recent pipeline runs
+    compact  [--college X]                               shrink promoted batches' staged rows (automatic after approve)
     dtu open | status | ingest                           DTU drop-folder workflow
     serve    [--port 8787] [--host 127.0.0.1]            local admin API for the dashboard (see server.py)
 
@@ -442,6 +443,13 @@ def cmd_sources(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compact(a: argparse.Namespace) -> int:
+    for c in _colleges(a.college):
+        r = _store(c).compact_promoted()
+        print(f"{c}: compacted {r['rows']} staged row(s) in {r['batches']} promoted batch(es)")
+    return 0
+
+
 def cmd_runs(a: argparse.Namespace) -> int:
     rows = []
     for c in _colleges(a.college):
@@ -613,6 +621,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--college", **college)
     s.add_argument("--limit", type=int, default=10)
     s.set_defaults(fn=cmd_runs)
+
+    s = sub.add_parser("compact", help="shrink staged rows of promoted batches to key stubs (saves Atlas space)")
+    s.add_argument("--college", **college)
+    s.set_defaults(fn=cmd_compact)
 
     s = sub.add_parser("dtu", help="DTU drop-folder workflow")
     dsub = s.add_subparsers(dest="dtu_cmd", required=True)

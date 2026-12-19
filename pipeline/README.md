@@ -260,7 +260,7 @@ Make-up examination sheets list marks for a missed exam, not grades, so they are
 ## Running it automatically (every 30 minutes)
 
 **On a server / VPS:** run it with Docker instead. `docker compose up -d` in the repo root starts the
-backend, the Pipeline API (with a built-in 30-minute watch) and its staging MongoDB. See [deploy/DOCKER.md](deploy/DOCKER.md).
+backend and the Pipeline API (built-in 30-minute watch; staging in Atlas via PIPELINE_STAGING_URI). See [deploy/DOCKER.md](deploy/DOCKER.md).
 The launchd/cron setup below is for running on your own Mac.
 
 `deploy/run_watch.sh` runs one `watch` pass from the venv and appends its output to
@@ -340,7 +340,7 @@ Tesseract runs with `--psm 6` by default. On NSUT gazette pages this read 36/36 
 | `PIPELINE_OCR_RASTER_DPI` | unset | Modal only: pre-rasterise at this DPI before OCR |
 | `PIPELINE_REQUEST_DELAY_S` | `2` | minimum delay between requests to a portal |
 | `PIPELINE_DATA_DIR` | `data` | raw files, OCR cache, logs, inbox, local staging DB |
-| `PIPELINE_STAGING_URI` | `mongodb://127.0.0.1:27918` (auto-started) | where staging lives; must **not** be the production cluster |
+| `PIPELINE_STAGING_URI` | `mongodb://127.0.0.1:27918` (auto-started) | where staging lives (`resultpipe_*` DBs). The Docker/VPS setup uses the Atlas cluster — fine at ~20 MB because promoted batches are compacted |
 | `PIPELINE_ADMIN_TOKEN` | generated into `data/admin_token` | bearer token of the local admin API (`serve`) |
 | `PIPELINE_ADMIN_ORIGINS` | `https://www.resulthubnsut.com,https://resulthubnsut.com,http://localhost:3000` | browser origins allowed to call the admin API |
 
@@ -361,7 +361,7 @@ Tesseract runs with `--psm 6` by default. On NSUT gazette pages this read 36/36 
 | A batch failed validation but you checked the data and it's right | `approve <batch_id> --force` |
 | A small sheet (lateral/reappear, a few students) fails `sgpa_recompute` | Its credits can't be pinned down from 2–4 SGPAs. Stage/approve the regular sheet of that semester first, then `restage --failed`: credits then come from the catalog. |
 | You fixed a parser or the catalog grew | `restage [--college X] [--failed] [batch_id …]` re-parses staged batches from their cached files. |
-| Writes fail with "over your space quota" | The Atlas cluster is full. Free space there (never stage into it — see `PIPELINE_STAGING_URI`). |
+| Writes fail with "over your space quota" | The Atlas cluster is full. Free space there; run `python -m resultpipe compact` (staging shares the cluster on the VPS). |
 | `approve` refuses: "would undo newer production data" | You are approving an older result after a newer one (e.g. the regular sheet after its re-appear sheet). Usually `reject` it. Use `--allow-regression` only if this batch really is the latest. |
 | A promoted batch was wrong | Promotion never deletes rows. Re-ingest the corrected PDF (as `--kind revised`) and approve it; it overrides the affected rows. |
 

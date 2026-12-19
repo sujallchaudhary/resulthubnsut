@@ -1156,7 +1156,7 @@ def create_app(*, token: str, store_factory: Optional[Callable[[str], Store]] = 
         from . import localdb
 
         cur = jobs.current
-        return envelope({"ok": True, "version": __version__, "staging_uri": localdb.staging_uri(),
+        return envelope({"ok": True, "version": __version__, "staging_uri": localdb.safe_staging_uri(),
                          "colleges": list(config.COLLEGES), "busy": cur is not None,
                          "current_job": cur.id if cur else None, "queued": jobs.queue.qsize()})
 

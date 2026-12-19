@@ -159,9 +159,9 @@ backend reads them — **keep these shapes exactly**:
 - **New** `subjects`: `{subject_code, credits, credits_source, semesters: [str], branches:
   [str], updated_at}` — upserted on promotion; feeds `credits.apply_catalog`.
 
-Pipeline-owned collections live in a **separate local staging MongoDB** (`localdb.py`,
-`resultpipe_<college>` on 127.0.0.1:27918) — never the production cluster (512 MB shared free tier;
-staging there blocked all writes on 2026-12-18): `pipeline_sources`, `pipeline_runs`,
+Pipeline-owned collections live in the **staging databases** `resultpipe_<college>` (`localdb.py`):
+a local mongod on 127.0.0.1:27918 on the Mac, the Atlas cluster on the VPS (2026-12-20 decision below;
+promoted rows are compacted so it fits the free tier): `pipeline_sources`, `pipeline_runs`,
 `pipeline_batches`, `pipeline_staged` (one doc per staged student-semester, keyed by batch_id).
 `Store(college)` uses `self.db` (production) and `self.sdb` (staging).
 
@@ -209,3 +209,14 @@ Promotion merge policy (never deletes prod rows):
   registered total; per-subject `scores.credits` are unaffected.
 - **DTU first-year section rolls** resolve via the packaged exact map
   `resultpipe/data/dtu_first_year_rolls.json` (7,865 entries) before name matching.
+
+## Decision recorded 2026-12-20 (owner)
+
+- **Server deployment is Atlas-only** (no MongoDB on the VPS): `PIPELINE_STAGING_URI` points at the
+  shared Atlas cluster, staging lives in `resultpipe_*` databases there. To keep that within the
+  512 MB free tier, a promoted batch's `pipeline_staged` rows are replaced by key stubs
+  `{batch_id, roll_no, semester, compacted: true}` right after promotion (`Store.compact_promoted`,
+  CLI `compact`). The stubs keep approval_check's newer-promoted-batch guard working; grades,
+  SGPAs and credits are already in production and the `subjects` catalog. Staging ≈ 20 MB.
+- The local mongod (127.0.0.1:27918) remains the default for development on the Mac.
+
