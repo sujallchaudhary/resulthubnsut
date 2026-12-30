@@ -23,6 +23,14 @@ def mem_client():
     client.close()
 
 
+@pytest.fixture(autouse=True)
+def no_edge_purge(monkeypatch):
+    """Tests must never purge the real Cloudflare zone, even when .env has its credentials."""
+    from resultpipe import edge  # noqa: F401 — loads config (and .env) before the variables are cleared
+
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
+
+
 @pytest.fixture
 def mem_db(mem_client):
     """A fresh, empty database per test."""

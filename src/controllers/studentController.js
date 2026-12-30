@@ -84,7 +84,7 @@ const getAllStudents = async (req, res, next) => {
  */
 const getStudentByRollNo = async (req, res, next) => {
   try {
-    const { Student, SGPA, Score } = req.models;
+    const { Student, SGPA, Score, Subject } = req.models;
     const { rollNo } = req.params;
 
     const student = await Student.findOne({ rollNo }, '-__v -createdAt -updatedAt').lean();
@@ -102,6 +102,13 @@ const getStudentByRollNo = async (req, res, next) => {
     ]);
     // Normalize grades ("0" → "O", "c" → "C") so the client never sees an O as a zero/fail.
     const scoreRecords = rawScoreRecords.map((s) => ({ ...s, grade: normalizeGrade(s.grade) }));
+
+    // Credits come from the score row; rows without one fall back to the subject catalog.
+    const missingCredits = [...new Set(scoreRecords.filter((s) => s.credits == null).map((s) => s.subject_code))];
+    const catalog = missingCredits.length
+      ? await Subject.find({ subject_code: { $in: missingCredits } }, 'subject_code credits -_id').lean()
+      : [];
+    const catalogCredits = new Map(catalog.map((c) => [c.subject_code, c.credits]));
 
     const semesterMap = {};
     for (const sg of sgpaRecords) {
@@ -132,6 +139,8 @@ const getStudentByRollNo = async (req, res, next) => {
         subject_code: score.subject_code,
         grade: score.grade,
         marks: score.marks,
+        // null = unknown. 0 is a real value (audit courses), so never use || here.
+        credits: score.credits ?? catalogCredits.get(score.subject_code) ?? null,
       });
 
       gradeCounts[score.grade] = (gradeCounts[score.grade] || 0) + 1;

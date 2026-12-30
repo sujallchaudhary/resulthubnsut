@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from . import config, derive, runner
+from . import config, derive, edge, runner
 from .store import ApprovalOrderError, BatchStateError, Store, StoreError, ValidationFailedError
 
 logger = logging.getLogger(__name__)
@@ -390,6 +390,7 @@ def cmd_derive(a: argparse.Namespace) -> int:
     if not a.dry_run:
         n = derive.invalidate_caches(store.db)
         print(f"caches invalidated: {n}")
+        print(f"cloudflare cache: {edge.purge_edge()}")
     else:
         print("[dry run — nothing written]")
     return 0

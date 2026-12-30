@@ -32,7 +32,7 @@ from typing import Any, Iterable, Optional
 from pymongo import ASCENDING, DESCENDING, MongoClient, UpdateOne
 from pymongo.errors import DuplicateKeyError
 
-from . import config, derive, grades
+from . import config, derive, edge, grades
 from .models import ParsedDocument, SourceItem, StudentSemesterResult, SubjectResult, ValidationReport
 
 logger = logging.getLogger(__name__)
@@ -828,6 +828,7 @@ class Store:
             if run_derive:
                 summary["derive"] = derive.recompute(self.db, years=years, roll_nos=rolls, college=self.college)
                 summary["caches_invalidated"] = derive.invalidate_caches(self.db, rolls)
+            summary["edge_cache"] = edge.purge_edge()
         except Exception as e:
             self._set_status(batch_id, "approved", error=f"{type(e).__name__}: {e}")
             logger.exception("promotion of %s failed; batch left in 'approved' — fix and re-run approve", batch_id)

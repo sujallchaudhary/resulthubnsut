@@ -10,7 +10,8 @@ const deny = (res, status, message) => res.status(status).json({ success: false,
  * header). Admin is disabled entirely unless ADMIN_TOKEN is set to a long random value.
  */
 function adminAuth(req, res, next) {
-  const expected = process.env.ADMIN_TOKEN || '';
+  // Trimmed like the token from the login form: a stray space in .env would reject every login.
+  const expected = (process.env.ADMIN_TOKEN || '').trim();
   if (expected.length < MIN_TOKEN_LENGTH) {
     return deny(res, 503, `Admin API disabled: set ADMIN_TOKEN (at least ${MIN_TOKEN_LENGTH} characters)`);
   }

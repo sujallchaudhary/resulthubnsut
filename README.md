@@ -163,6 +163,14 @@ npm run dev
 
 ## API Reference
 
+### GET /api/:college/sitemap
+
+Roll numbers and subject codes worth listing in the website's sitemap: students with a CGPA above 0, and subjects with at least 20 graded results. Cacheable for a day.
+
+```json
+{ "success": true, "data": { "students": ["2023UEE4657"], "subjects": ["COCSC201"] }, "message": "Sitemap entries retrieved successfully" }
+```
+
 ### Health Check
 
 **`GET /health`**
@@ -267,8 +275,8 @@ curl "http://localhost:3000/api/students/2022UBT1001"
         "credits_registered": 24,
         "credits_secured": 24,
         "subjects": [
-          { "subject_code": "BTCHC01", "grade": "O", "marks": 10 },
-          { "subject_code": "BTMAC01", "grade": "A+", "marks": 9 }
+          { "subject_code": "BTCHC01", "grade": "O", "marks": 10, "credits": 4 },
+          { "subject_code": "BTMAC01", "grade": "A+", "marks": 9, "credits": 4 }
         ]
       }
     ],
@@ -285,6 +293,8 @@ curl "http://localhost:3000/api/students/2022UBT1001"
   "message": "Student retrieved successfully"
 }
 ```
+
+`credits` is the subject's credit value: from the score row, else the subject catalog, else `null` when unknown. `0` is valid (audit courses).
 
 **404 Response:**
 

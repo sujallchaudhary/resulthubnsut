@@ -348,6 +348,8 @@ const getWrapped = async (req, res, next) => {
       return res.status(result.error.status).json({ success: false, data: null, message: result.error.message });
     }
 
+    // Without its narrative the summary is incomplete; the next visit should try again.
+    if (!result.data.ai_narrative) res.set('Cache-Control', 'no-store');
     return res.json({
       success: true,
       data: result.data,

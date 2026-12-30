@@ -1,6 +1,7 @@
 const { getConnection, getActiveColleges } = require('../db');
 const { getModels } = require('../models');
 const { recomputeStats } = require('./statsController');
+const { purgeEdge } = require('../utils/cloudflare');
 
 const ATLAS_QUOTA_MB = Number(process.env.ATLAS_QUOTA_MB || 512);
 const OVERVIEW_TTL_MS = 60 * 1000;
@@ -152,7 +153,8 @@ const clearCache = async (req, res, next) => {
     if (!patterns) return fail(res, 400, `scope must be one of: all, ${Object.keys(CACHE_SCOPES).join(', ')}`);
     const { deletedCount } = await req.models.CachedStats.deleteMany({ $or: patterns.map((p) => ({ key: p })) });
     overviewCache = null;
-    return ok(res, { deleted: deletedCount }, `Cleared ${deletedCount} cache entr${deletedCount === 1 ? 'y' : 'ies'}`);
+    const edge = await purgeEdge();
+    return ok(res, { deleted: deletedCount, edge }, `Cleared ${deletedCount} cache entr${deletedCount === 1 ? 'y' : 'ies'}`);
   } catch (err) {
     return next(err);
   }
@@ -162,7 +164,8 @@ const clearCache = async (req, res, next) => {
 const recompute = async (req, res, next) => {
   try {
     const { data, cachedAt } = await recomputeStats(req.college, req.models);
-    return ok(res, { cachedAt, years: Object.keys(data) }, 'Statistics recomputed');
+    const edge = await purgeEdge();
+    return ok(res, { cachedAt, years: Object.keys(data), edge }, 'Statistics recomputed');
   } catch (err) {
     return next(err);
   }
@@ -261,6 +264,7 @@ const patchStudent = async (req, res, next) => {
     const updated = await req.models.Student.findOneAndUpdate({ rollNo }, { $set: set }, { new: true });
     if (!updated) return fail(res, 404, `Student '${rollNo}' not found`);
     await req.models.CachedStats.deleteMany({ key: { $regex: `^wrapped:[^:]+:${escapeRegex(rollNo)}:` } });
+    await purgeEdge();
     return ok(res, await loadStudent(req.models, rollNo), 'Student updated');
   } catch (err) {
     return next(err);
@@ -331,6 +335,7 @@ const patchSubject = async (req, res, next) => {
       { $set: { credits, credits_source: 'manual' } },
     );
     await req.models.CachedStats.deleteMany({ key: { $regex: '^(subjectAnalytics|subjectAverages)' } });
+    await purgeEdge();
     return ok(res, { subject_code: code, credits, scores_updated: modifiedCount }, 'Subject credits updated');
   } catch (err) {
     return next(err);

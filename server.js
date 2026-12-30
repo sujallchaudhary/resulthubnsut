@@ -4,12 +4,14 @@ const helmet = require('helmet');
 const cors = require('cors');
 const { connectDB, getActiveColleges } = require('./src/db');
 const collegeContext = require('./src/middleware/collegeContext');
+const { edgeCache, noStore } = require('./src/middleware/edgeCache');
 
 const studentsRouter = require('./src/routes/students');
 const statsRouter = require('./src/routes/stats');
 const filterRouter = require('./src/routes/filter');
 const wrappedRouter = require('./src/routes/wrapped');
 const subjectsRouter = require('./src/routes/subjects');
+const { getSitemap } = require('./src/controllers/sitemapController');
 const adminRouter = require('./src/routes/admin');
 
 const app = express();
@@ -32,17 +34,20 @@ app.use((req, res, next) => (req.path.startsWith('/api/admin') ? next() : cors()
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
-app.get('/health', (_req, res) => {
+app.get('/health', noStore, (_req, res) => {
   res.json({ success: true, message: 'Server is running' });
 });
+
+/* Admin dashboard API (token-protected; docs/ADMIN_API.md) */
+app.use('/api/admin', noStore, adminRouter);
+
+/* Everything below is public and cached by Cloudflare */
+app.use(edgeCache);
 
 /* List available colleges */
 app.get('/api/colleges', (_req, res) => {
   res.json({ success: true, data: getActiveColleges() });
 });
-
-/* Admin dashboard API (token-protected; docs/ADMIN_API.md) */
-app.use('/api/admin', adminRouter);
 
 /* All data routes are prefixed with /:college */
 app.use('/api/:college/students', collegeContext, studentsRouter);
@@ -50,6 +55,7 @@ app.use('/api/:college/stats',    collegeContext, statsRouter);
 app.use('/api/:college/filter',   collegeContext, filterRouter);
 app.use('/api/:college/wrapped',  collegeContext, wrappedRouter);
 app.use('/api/:college/subjects', collegeContext, subjectsRouter);
+app.get('/api/:college/sitemap', collegeContext, getSitemap);
 
 app.use((_req, res) => {
   res.status(404).json({ success: false, data: null, message: 'Route not found' });
