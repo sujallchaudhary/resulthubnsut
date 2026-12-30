@@ -602,3 +602,20 @@ def test_older_sheet_after_newer_only_raises_grades(mem_db):
     assert mem_db.sgpas.find_one({"roll_no": "24/PE/071"})["sgpa"] == round((8 * 4 + 7 * 4) / 8, 2)
     assert mem_db.sgpas.find_one({"roll_no": "24/PE/072"})["sgpa"] == 9.0
     assert summary["raise_only_rows"] == 1
+
+
+def test_promoted_rows_are_compacted_to_key_stubs(mem_db):
+    """After promotion the full staged rows shrink to {batch_id, roll_no, semester}; the newer-batch
+    guard still sees them, and compact_promoted is idempotent."""
+    seed_prod(mem_db)
+    st = Store(COLLEGE, db=mem_db)
+    regular, reappear = _regular_and_reappear()
+    bid_reg, bid_re = st.stage(regular, ok_report(), {}), st.stage(reappear, ok_report(), {})
+    st.approve(bid_re, run_derive=False)
+
+    stubs = st.staged_rows(bid_re)
+    assert stubs and all(set(r) == {"batch_id", "roll_no", "semester", "compacted"} for r in stubs)
+    assert st.get_batch(bid_re)["rows_compacted_at"] is not None
+    assert "subjects" in st.staged_rows(bid_reg)[0]  # still-staged batch untouched
+    assert [n["batch_id"] for n in st.approval_check(bid_reg)["newer_promoted"]] == [bid_re]
+    assert st.compact_promoted() == {"batches": 0, "rows": 0}

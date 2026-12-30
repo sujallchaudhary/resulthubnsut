@@ -786,3 +786,10 @@ def test_serve_refuses_public_bind_unless_container(monkeypatch, capsys):
     monkeypatch.delenv("PIPELINE_BIND_ANY", raising=False)
     assert server.serve(host="0.0.0.0", port=0) == 2
     assert "PIPELINE_BIND_ANY" in capsys.readouterr().out
+
+
+def test_health_never_shows_staging_credentials(monkeypatch):
+    from resultpipe import localdb
+
+    monkeypatch.setenv("PIPELINE_STAGING_URI", "mongodb+srv://user:s3cret@cluster0.x.mongodb.net/db?retryWrites=true")
+    assert localdb.safe_staging_uri() == "mongodb+srv://cluster0.x.mongodb.net/db"
