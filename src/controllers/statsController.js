@@ -1,4 +1,5 @@
 const { normalizeGradeExpr, NON_RESULT_GRADES } = require('../utils/grades');
+const { purgeEdge } = require('../utils/cloudflare');
 
 // v2: grades normalized in the aggregation ("0" → "O", "c" → "C"). Bumping the key
 // drops the old snapshot, which was built before the "0"→"O" data fix and never expired.
@@ -253,6 +254,7 @@ const resetStats = async (req, res, next) => {
     }
 
     const { data, cachedAt } = await recomputeStats(req.college, req.models);
+    await purgeEdge();
 
     return res.json({
       success: true,

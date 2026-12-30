@@ -62,14 +62,26 @@ Token check. → `{ colleges: ["nsut","dtu","igdtuw"] }`
 }
 ```
 
+### `GET /api/admin/traffic?days=7|30`
+Requests and bytes per UTC day from Cloudflare analytics (nothing is logged by the API). Cached 10 minutes.
+`origin_*` counts what Cloudflare couldn't answer itself; figures are Cloudflare's sampled estimates.
+→ `{ configured, generated_at, daily: [{ date, site: { requests, bytes, origin_requests, origin_bytes }, api: {…} }], routes, errors }`
+`routes` (busiest at the servers) and `errors` (5xx: `{ site, api }`) cover the last 24 hours and are `null` when
+Cloudflare refuses that query. `{ configured: false }` when `CLOUDFLARE_ZONE_ID` / `CLOUDFLARE_API_TOKEN` are unset;
+502 with Cloudflare's message when the token lacks Zone > Analytics > Read.
+
 ### `POST /api/admin/:college/cache/clear`
-Body `{ "scope": "all" | "stats" | "subjects" | "wrapped" | "battle" }` → `{ deleted: 42 }`.
+Body `{ "scope": "all" | "stats" | "subjects" | "wrapped" | "battle" }` → `{ deleted: 42, edge: "purged" }`.
 Key patterns: stats → `yearWiseStats*`; subjects → `subjectAnalytics*`, `subjectAverages*`;
 wrapped → `wrapped:*`; battle → `battle:*`.
 
+Also purges Cloudflare for the API and the website, whatever the scope. `edge` is `purged`, `failed` (see the
+server log) or `not configured` (`CLOUDFLARE_ZONE_ID` / `CLOUDFLARE_API_TOKEN` unset). Recompute, student edits
+and subject credit edits purge too, and so does the pipeline after promoting a batch.
+
 ### `POST /api/admin/:college/stats/recompute`
 Recomputes and caches year-wise stats (same as the old `POST /stats/reset`).
-→ `{ cachedAt, years: ["2022", …] }`
+→ `{ cachedAt, years: ["2022", …], edge }`
 
 ### `GET /api/admin/:college/students?q=&year=&branch=&page=1`
 Search by roll/name (case-insensitive, partial), 25 per page.

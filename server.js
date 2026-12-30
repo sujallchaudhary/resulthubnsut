@@ -4,6 +4,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const { connectDB, getActiveColleges } = require('./src/db');
 const collegeContext = require('./src/middleware/collegeContext');
+const { edgeCache, noStore } = require('./src/middleware/edgeCache');
 
 const studentsRouter = require('./src/routes/students');
 const statsRouter = require('./src/routes/stats');
@@ -33,17 +34,20 @@ app.use((req, res, next) => (req.path.startsWith('/api/admin') ? next() : cors()
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
-app.get('/health', (_req, res) => {
+app.get('/health', noStore, (_req, res) => {
   res.json({ success: true, message: 'Server is running' });
 });
+
+/* Admin dashboard API (token-protected; docs/ADMIN_API.md) */
+app.use('/api/admin', noStore, adminRouter);
+
+/* Everything below is public and cached by Cloudflare */
+app.use(edgeCache);
 
 /* List available colleges */
 app.get('/api/colleges', (_req, res) => {
   res.json({ success: true, data: getActiveColleges() });
 });
-
-/* Admin dashboard API (token-protected; docs/ADMIN_API.md) */
-app.use('/api/admin', adminRouter);
 
 /* All data routes are prefixed with /:college */
 app.use('/api/:college/students', collegeContext, studentsRouter);
