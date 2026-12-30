@@ -10,6 +10,7 @@ const statsRouter = require('./src/routes/stats');
 const filterRouter = require('./src/routes/filter');
 const wrappedRouter = require('./src/routes/wrapped');
 const subjectsRouter = require('./src/routes/subjects');
+const { getSitemap } = require('./src/controllers/sitemapController');
 const adminRouter = require('./src/routes/admin');
 
 const app = express();
@@ -50,6 +51,7 @@ app.use('/api/:college/stats',    collegeContext, statsRouter);
 app.use('/api/:college/filter',   collegeContext, filterRouter);
 app.use('/api/:college/wrapped',  collegeContext, wrappedRouter);
 app.use('/api/:college/subjects', collegeContext, subjectsRouter);
+app.get('/api/:college/sitemap', collegeContext, getSitemap);
 
 app.use((_req, res) => {
   res.status(404).json({ success: false, data: null, message: 'Route not found' });
